@@ -164,7 +164,7 @@ public class GoldenFlattenerTest {
             assertEquals(withoutWithheld(parquetTableReader.readColumnNames(file)), AddfTables.columnNames(table),
                     "golden " + table + ".parquet schema");
         }
-        File keyboard = resourceToFile(TABLES_PREFIX + "keyboard_sessions/month=2026-08/part-0001.parquet",
+        File keyboard = resourceToFile(TABLES_PREFIX + "keyboard_sessions/2026__08/part-0001.parquet",
                 "keyboard-part.parquet");
         assertEquals(parquetTableReader.readColumnNames(keyboard),
                 AddfTables.columnNames(AddfTables.KEYBOARD_SESSIONS), "golden keyboard part schema");
@@ -189,7 +189,7 @@ public class GoldenFlattenerTest {
 
     private TableRow goldenRow(String table, String recordId) throws IOException {
         String resource = AddfTables.KEYBOARD_SESSIONS.equals(table)
-                ? TABLES_PREFIX + "keyboard_sessions/month=2026-08/part-0001.parquet"
+                ? TABLES_PREFIX + "keyboard_sessions/2026__08/part-0001.parquet"
                 : TABLES_PREFIX + table + ".parquet";
         File file = resourceToFile(resource, table + "-golden.parquet");
         for (TableRow row : parquetTableReader.read(table, file)) {

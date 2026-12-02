@@ -468,15 +468,27 @@ public class SnapshotDeltaBuilder {
         return str(row.get("health_code")) + "/" + asLong(row.get("participant_version"));
     }
 
-    /** Derive {@code YYYY-MM} from an ISO-8601 {@code session_start}; fall back to the snapshot's month when absent. */
-    private static String monthOf(String sessionStartIso, String snapshotDate) {
+    /**
+     * Derive the keyboard month-folder name {@code YYYY__MM} (e.g. {@code 2026__08}) from an ISO-8601
+     * {@code session_start}; fall back to the snapshot's month when absent, and to {@code unknown} when both are.
+     *
+     * <p>Plain {@code <YEAR>__<MM>}, deliberately <b>not</b> Hive-style {@code month=YYYY-MM}: agreed with ADDI
+     * (2026-12-01) so the folder name is just a label and readers load {@code keyboard_sessions/} recursively as one
+     * table, without inferring a partition column.</p>
+     */
+    static String monthOf(String sessionStartIso, String snapshotDate) {
         if (sessionStartIso != null && sessionStartIso.length() >= 7) {
-            return sessionStartIso.substring(0, 7);
+            return yearMonthFolder(sessionStartIso);
         }
         if (snapshotDate != null && snapshotDate.length() >= 7) {
-            return snapshotDate.substring(0, 7);
+            return yearMonthFolder(snapshotDate);
         }
         return "unknown";
+    }
+
+    /** {@code "2026-08-14..."} → {@code "2026__08"}. Caller guarantees at least 7 characters. */
+    private static String yearMonthFolder(String isoDate) {
+        return isoDate.substring(0, 4) + "__" + isoDate.substring(5, 7);
     }
 
     private static String str(Object value) {
