@@ -123,8 +123,22 @@ public class ExportStoreClient {
     }
 
     /**
-     * The keyboard part-file key for a month + publish label:
-     * {@code biaffect-3/current/tables/keyboard_sessions/month=YYYY-MM/part-<snapshotDate>.parquet} (§4.3.2).
+     * The folder every keyboard month-part lives under: {@code biaffect-3/current/tables/keyboard_sessions/}. The single
+     * source of truth for both {@link #keyboardPartKey} (writer) and {@link #listKeyboardParts} (manifest gate reader),
+     * so the two cannot drift apart.
+     */
+    public String keyboardPartsPrefix() {
+        return ROOT_PREFIX + CURRENT_TABLES_PREFIX + AddfTables.KEYBOARD_SESSIONS + "/";
+    }
+
+    /**
+     * The keyboard part-file key for a month folder + publish label:
+     * {@code biaffect-3/current/tables/keyboard_sessions/<YEAR>__<MM>/part-<snapshotDate>.parquet}, e.g.
+     * {@code biaffect-3/current/tables/keyboard_sessions/2026__08/part-2026-12-01.parquet} (§4.3.2).
+     *
+     * <p>The month folder is a plain {@code <YEAR>__<MM>} label (agreed with ADDI 2026-12-01), not the earlier Hive-style
+     * {@code month=YYYY-MM}. Parts written before that change keep their old {@code month=} folder in the export store;
+     * they are never re-delivered, and {@link #listKeyboardParts} still counts them.</p>
      *
      * <p>Sits under {@code current/tables/} like every other table. {@code keyboard_sessions} is a month-partitioned
      * <i>dataset</i> rather than a single file, but it is still one of the ten delivered tables and readers treat the
@@ -133,8 +147,7 @@ public class ExportStoreClient {
      * tables and missed the highest-volume one. The Azure blob name is this key, so the gap reached the partner.</p>
      */
     public String keyboardPartKey(String month, String snapshotDate) {
-        return ROOT_PREFIX + CURRENT_TABLES_PREFIX + AddfTables.KEYBOARD_SESSIONS + "/month=" + month + "/part-"
-                + snapshotDate + ".parquet";
+        return keyboardPartsPrefix() + month + "/part-" + snapshotDate + ".parquet";
     }
 
     /**
@@ -200,14 +213,15 @@ public class ExportStoreClient {
      * consolidated single file, so {@link #consolidatedExists} can never answer "is this table present?" for it — the
      * manifest gate (§7) uses this instead.
      *
-     * <p>The prefix is <b>derived from {@link #keyboardPartKey}</b> rather than spelled out again. Restating it would
-     * make the two silently disagree the next time the keyboard dataset moves — and it has moved once already, from
-     * the delivery root to {@code current/tables/}. A stale prefix here does not fail loudly: it returns an empty
-     * list, which the gate reads as "keyboard_sessions is absent" and blocks every publish.</p>
+     * <p>The prefix is <b>{@link #keyboardPartsPrefix}</b>, the same one {@link #keyboardPartKey} builds on, rather than
+     * spelled out again. Restating it would make the two silently disagree the next time the keyboard dataset moves —
+     * and it has moved once already, from the delivery root to {@code current/tables/}, and its month folder was
+     * renamed once ({@code month=YYYY-MM} → {@code YYYY__MM}). A stale prefix here does not fail loudly: it returns an
+     * empty list, which the gate reads as "keyboard_sessions is absent" and blocks every publish. Listing the whole
+     * {@code keyboard_sessions/} folder counts parts in both the old and the new month-folder format.</p>
      */
     public List<String> listKeyboardParts() {
-        String probe = keyboardPartKey("", "");
-        return listKeys(probe.substring(0, probe.indexOf("month=")));
+        return listKeys(keyboardPartsPrefix());
     }
 
     /** List tombstoned health codes (the basename under {@code _tombstone/}) — participants withdrawn since last publish (§3b.3). */

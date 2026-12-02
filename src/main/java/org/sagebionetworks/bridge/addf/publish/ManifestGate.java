@@ -74,7 +74,11 @@ public class ManifestGate {
             AddfTables.GO_NO_GO, AddfTables.TRAIL_MAKING, AddfTables.FILE_RECORDS);
 
     private static final String CONSOLIDATED_MARKER = "/" + ExportStoreClient.CURRENT_TABLES_PREFIX;
-    private static final String KEYBOARD_PART_MARKER = "/" + AddfTables.KEYBOARD_SESSIONS + "/month=";
+    /**
+     * Anything under {@code current/tables/keyboard_sessions/} is a keyboard month-part, whatever its month-folder name:
+     * the current {@code YYYY__MM/} and the pre-2026-12 {@code month=YYYY-MM/} both match.
+     */
+    private static final String KEYBOARD_PART_MARKER = CONSOLIDATED_MARKER + AddfTables.KEYBOARD_SESSIONS + "/";
     private static final String PARQUET_SUFFIX = ".parquet";
 
     /** Cap on violations quoted in the failure message — enough to diagnose, not enough to blow up the log line. */
@@ -290,7 +294,7 @@ public class ManifestGate {
     static String tableOf(String key) {
         // Keyboard FIRST. Its month parts now live under current/tables/ alongside the single-file tables, so the
         // consolidated branch below would match them too and derive a table name of
-        // "keyboard_sessions/month=2026-08/part-2026-09-24" — which is no table at all, so the gate would reject its
+        // "keyboard_sessions/2026__08/part-2026-09-24" — which is no table at all, so the gate would reject its
         // own delta as "an object outside the ADDF delivery contract" and block every publish carrying keyboard data.
         if (key.contains(KEYBOARD_PART_MARKER)) {
             return AddfTables.KEYBOARD_SESSIONS;
