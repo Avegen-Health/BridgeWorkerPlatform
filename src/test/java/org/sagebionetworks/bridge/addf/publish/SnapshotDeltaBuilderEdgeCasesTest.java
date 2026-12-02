@@ -62,7 +62,7 @@ public class SnapshotDeltaBuilderEdgeCasesTest {
         when(mockStore.consolidatedKey(anyString()))
                 .thenAnswer(inv -> "biaffect-3/current/tables/" + inv.getArgumentAt(0, String.class) + ".parquet");
         when(mockStore.keyboardPartKey(anyString(), anyString()))
-                .thenAnswer(inv -> "biaffect-3/current/tables/keyboard_sessions/month=" + inv.getArgumentAt(0, String.class)
+                .thenAnswer(inv -> "biaffect-3/current/tables/keyboard_sessions/" + inv.getArgumentAt(0, String.class)
                         + "/part-" + inv.getArgumentAt(1, String.class) + ".parquet");
         when(mockFileHelper.newFile(any(File.class), anyString()))
                 .thenAnswer(inv -> new File(tempDir, inv.getArgumentAt(1, String.class)));
@@ -235,10 +235,10 @@ public class SnapshotDeltaBuilderEdgeCasesTest {
 
         SnapshotDelta delta = builder.build(SNAPSHOT_DATE, tempDir);
 
-        assertTrue(hasBlob(delta, "biaffect-3/current/tables/keyboard_sessions/month=2026-07/part-"
+        assertTrue(hasBlob(delta, "biaffect-3/current/tables/keyboard_sessions/2026__07/part-"
                 + SNAPSHOT_DATE + ".parquet"),
                 blobKeys(delta));
-        assertTrue(hasBlob(delta, "biaffect-3/current/tables/keyboard_sessions/month=2026-08/part-"
+        assertTrue(hasBlob(delta, "biaffect-3/current/tables/keyboard_sessions/2026__08/part-"
                 + SNAPSHOT_DATE + ".parquet"),
                 blobKeys(delta));
     }
@@ -254,7 +254,7 @@ public class SnapshotDeltaBuilderEdgeCasesTest {
 
         SnapshotDelta delta = builder.build(SNAPSHOT_DATE, tempDir);
 
-        assertTrue(hasBlob(delta, "biaffect-3/current/tables/keyboard_sessions/month=2026-09/part-"
+        assertTrue(hasBlob(delta, "biaffect-3/current/tables/keyboard_sessions/2026__09/part-"
                 + SNAPSHOT_DATE + ".parquet"),
                 blobKeys(delta));
     }
@@ -269,7 +269,22 @@ public class SnapshotDeltaBuilderEdgeCasesTest {
         SnapshotDelta delta = builder.build("", tempDir);
 
         // Visibly wrong beats invisibly missing: an "unknown" partition is greppable, a dropped row is not.
-        assertTrue(blobKeys(delta).contains("month=unknown"), blobKeys(delta));
+        assertTrue(blobKeys(delta).contains("keyboard_sessions/unknown/"), blobKeys(delta));
+    }
+
+    @Test
+    public void monthOfUsesThePlainYearMonthFolderFormat() {
+        // <YEAR>__<MM>, not Hive-style month=YYYY-MM (agreed with ADDI 2026-12-01).
+        assertEquals(SnapshotDeltaBuilder.monthOf("2026-08-14T10:00:00.000Z", "2026-12-01"), "2026__08");
+        assertEquals(SnapshotDeltaBuilder.monthOf("2026-08-14T10:00:00.000-05:00", "2026-12-01"), "2026__08");
+    }
+
+    @Test
+    public void monthOfFallsBackToTheSnapshotMonthThenUnknown() {
+        assertEquals(SnapshotDeltaBuilder.monthOf(null, "2026-12-01"), "2026__12");
+        assertEquals(SnapshotDeltaBuilder.monthOf("", "2026-12-01"), "2026__12");
+        assertEquals(SnapshotDeltaBuilder.monthOf(null, ""), "unknown");
+        assertEquals(SnapshotDeltaBuilder.monthOf(null, null), "unknown");
     }
 
     // -----------------------------------------------------------------------------------------------------------

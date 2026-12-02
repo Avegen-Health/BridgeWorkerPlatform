@@ -34,7 +34,7 @@ import org.sagebionetworks.bridge.file.FileHelper;
 public class ManifestGateTest {
     private static final String SNAPSHOT_DATE = "2026-09-22";
     private static final String KEYBOARD_PART_KEY =
-            "biaffect-3/current/tables/keyboard_sessions/month=2026-09/part-" + SNAPSHOT_DATE + ".parquet";
+            "biaffect-3/current/tables/keyboard_sessions/2026__09/part-" + SNAPSHOT_DATE + ".parquet";
 
     private Config mockConfig;
     private ExportStoreClient mockStore;
@@ -354,12 +354,28 @@ public class ManifestGateTest {
     public void aKeyboardPartIsRecognisedEvenThoughItSitsUnderCurrentTables() {
         // Regression. keyboard_sessions moved under current/tables/ to sit alongside the other nine tables, which put
         // its month parts inside the prefix the single-file branch matches on. Resolved in the wrong order, a part
-        // key yields the "table" keyboard_sessions/month=2026-09/part-<date> — no such table, so the gate rejected
+        // key yields the "table" keyboard_sessions/2026__09/part-<date> — no such table, so the gate rejected
         // its own delta as an object outside the delivery contract and blocked every publish carrying keyboard data.
-        String part = "biaffect-3/current/tables/keyboard_sessions/month=2026-09/part-2026-09-24.parquet";
+        String part = "biaffect-3/current/tables/keyboard_sessions/2026__09/part-2026-09-24.parquet";
         org.testng.Assert.assertEquals(ManifestGate.tableOf(part), AddfTables.KEYBOARD_SESSIONS);
         org.testng.Assert.assertNotNull(AddfTables.columnsFor(ManifestGate.tableOf(part)),
                 "whatever tableOf returns must be a real table, or indexByTable rejects the delta");
+    }
+
+    @Test
+    public void aKeyboardPartInTheYearMonthFolderFormatIsRecognised() {
+        // The month folder is plain <YEAR>__<MM> (agreed with ADDI 2026-12-01). If the marker stops matching the key
+        // the builder writes, tableOf() falls through, the gate rejects its own delta and every publish is blocked.
+        String part = "biaffect-3/current/tables/keyboard_sessions/2026__08/part-2026-12-01.parquet";
+        org.testng.Assert.assertEquals(ManifestGate.tableOf(part), AddfTables.KEYBOARD_SESSIONS);
+    }
+
+    @Test
+    public void aKeyboardPartInTheOldMonthEqualsFolderFormatIsStillRecognised() {
+        // The uat export store keeps parts written before the rename under month=YYYY-MM/. They must still count as
+        // keyboard_sessions, never as an object outside the delivery contract.
+        String part = "biaffect-3/current/tables/keyboard_sessions/month=2026-09/part-2026-09-24.parquet";
+        org.testng.Assert.assertEquals(ManifestGate.tableOf(part), AddfTables.KEYBOARD_SESSIONS);
     }
 
     @Test
