@@ -114,8 +114,8 @@ public class ExportStoreClientTest {
         assertEquals(client.consolidatedKey("phq9"), "biaffect-3/current/tables/phq9.parquet");
         // keyboard_sessions is a partitioned dataset but still one of the ten delivered tables, so its parts live
         // under current/tables/ alongside the single-file tables — not one level up at the delivery root.
-        assertEquals(client.keyboardPartKey("2026-08", "2026-09-22"),
-                "biaffect-3/current/tables/keyboard_sessions/month=2026-08/part-2026-09-22.parquet");
+        assertEquals(client.keyboardPartKey("2026__08", "2026-09-22"),
+                "biaffect-3/current/tables/keyboard_sessions/2026__08/part-2026-09-22.parquet");
     }
 
     /**
@@ -128,7 +128,7 @@ public class ExportStoreClientTest {
         String prefix = "biaffect-3/current/tables/";
         for (String table : AddfTables.allTables()) {
             String key = AddfTables.KEYBOARD_SESSIONS.equals(table)
-                    ? client.keyboardPartKey("2026-08", "2026-09-22")
+                    ? client.keyboardPartKey("2026__08", "2026-09-22")
                     : client.consolidatedKey(table);
             assertTrue(key.startsWith(prefix + table), table + " not under " + prefix + ": " + key);
         }
@@ -142,7 +142,7 @@ public class ExportStoreClientTest {
     @Test
     public void listKeyboardPartsUsesTheSamePrefixAsKeyboardPartKey() {
         ListObjectsV2Result result = new ListObjectsV2Result();
-        String partKey = client.keyboardPartKey("2026-08", "2026-09-22");
+        String partKey = client.keyboardPartKey("2026__08", "2026-09-22");
         result.getObjectSummaries().add(summary(partKey));
         when(mockS3.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(result);
 
@@ -153,6 +153,33 @@ public class ExportStoreClientTest {
         String listedPrefix = captor.getValue().getPrefix();
         assertTrue(partKey.startsWith(listedPrefix),
                 "listKeyboardParts lists " + listedPrefix + " but parts are written to " + partKey);
+    }
+
+    @Test
+    public void keyboardPartsPrefixIsTheWholeKeyboardFolder() {
+        assertEquals(client.keyboardPartsPrefix(), "biaffect-3/current/tables/keyboard_sessions/");
+        String partKey = client.keyboardPartKey("2026__08", "2026-12-01");
+        assertEquals(partKey, "biaffect-3/current/tables/keyboard_sessions/2026__08/part-2026-12-01.parquet");
+        assertFalse(partKey.contains("month="), partKey);
+        assertFalse(partKey.contains("//"), partKey);
+    }
+
+    @Test
+    public void listKeyboardPartsCountsBothOldAndNewMonthFolders() {
+        // The uat export store holds parts from before the month=YYYY-MM -> YYYY__MM rename. Listing the whole folder
+        // means the manifest gate still sees keyboard_sessions as present on a day that only has old parts.
+        String oldPart = "biaffect-3/current/tables/keyboard_sessions/month=2026-09/part-2026-09-26.parquet";
+        String newPart = client.keyboardPartKey("2026__12", "2026-12-03");
+        ListObjectsV2Result result = new ListObjectsV2Result();
+        result.getObjectSummaries().add(summary(oldPart));
+        result.getObjectSummaries().add(summary(newPart));
+        when(mockS3.listObjectsV2(any(ListObjectsV2Request.class))).thenReturn(result);
+
+        assertEquals(client.listKeyboardParts(), ImmutableList.of(oldPart, newPart));
+
+        ArgumentCaptor<ListObjectsV2Request> captor = ArgumentCaptor.forClass(ListObjectsV2Request.class);
+        verify(mockS3).listObjectsV2(captor.capture());
+        assertEquals(captor.getValue().getPrefix(), "biaffect-3/current/tables/keyboard_sessions/");
     }
 
     @Test
