@@ -157,6 +157,8 @@ public class GoldenFlattenerTest {
     public void everyGoldenTableReadsBackWithTheContractedSchema() throws Exception {
         // The goldens themselves are the FAIR contract made concrete. Reading each one back confirms the tables we are
         // asked to reproduce really do carry the columns AddfTables declares — if this fails, the fixtures are stale.
+        // go_no_go, demographics, participant_versions, participants_current and file_records are schema-only goldens
+        // (zero rows): no test compares their rows, so only the footer schema is kept.
         for (String table : ImmutableList.of(AddfTables.PHQ9, AddfTables.SELF_RATING, AddfTables.EVENING_LOG,
                 AddfTables.GO_NO_GO, AddfTables.TRAIL_MAKING, AddfTables.DEMOGRAPHICS,
                 AddfTables.PARTICIPANT_VERSIONS, AddfTables.PARTICIPANTS_CURRENT, AddfTables.FILE_RECORDS)) {
