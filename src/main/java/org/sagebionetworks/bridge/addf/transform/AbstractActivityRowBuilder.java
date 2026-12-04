@@ -51,7 +51,7 @@ public abstract class AbstractActivityRowBuilder implements ActivityRowBuilder {
         }
         if (node.isTextual()) {
             Integer code = labelMap.get(node.asText());
-            return code; // null if the label is unknown — surfaces in the golden test rather than silently 0
+            return code; // null if the label is unknown — delivered as null rather than silently 0
         }
         return null;
     }

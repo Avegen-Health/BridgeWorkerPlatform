@@ -234,28 +234,6 @@ class AddfPipelineHarness {
         archivesByRecordId.put(recordId, zip(members));
     }
 
-    /**
-     * Same as {@link #stageUpload}, but serves a real de-identified archive from {@code src/test/resources} instead of
-     * a synthetic one — so the snapshot tests run the genuine assessment payloads through the genuine flatteners.
-     */
-    void stageUploadFromResource(String recordId, String healthCode, Integer participantVersion, DateTime createdOn,
-            String clientInfo, String resourcePath) throws Exception {
-        stageUpload(recordId, healthCode, participantVersion, createdOn, clientInfo,
-                SharingScope.SPONSORS_AND_PARTNERS, false);
-        try (java.io.InputStream in = getClass().getResourceAsStream(resourcePath)) {
-            if (in == null) {
-                throw new IllegalStateException("missing fixture: " + resourcePath);
-            }
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
-            archivesByRecordId.put(recordId, out.toByteArray());
-        }
-    }
-
     /** Register a participant version the dimension worker will fetch from Bridge. */
     void stageParticipantVersion(String healthCode, int versionNum, SharingScope scope, List<String> dataGroups)
             throws Exception {

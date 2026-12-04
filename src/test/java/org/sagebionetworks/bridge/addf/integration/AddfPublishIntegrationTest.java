@@ -41,8 +41,8 @@ import org.sagebionetworks.bridge.rest.model.SharingScope;
  * tests. Two things the plan asks for live here:
  *
  * <ul>
- *   <li><b>All 10 tables land, and the joins resolve.</b> A full snapshot is accumulated from the real de-identified
- *       archives, published, and then read back <em>out of the delivery tree</em> — every table present, every
+ *   <li><b>All 10 tables land, and the joins resolve.</b> A full snapshot is accumulated from synthetic upload
+ *       archives (one per table; no participant data), published, and then read back <em>out of the delivery tree</em> — every table present, every
  *       activity row's {@code (health_code, participant_version)} resolving into {@code participant_versions}, and
  *       {@code file_records} linking every row to an archive that actually exists under {@code raw/}. This is the
  *       in-process form of the dev/uat E2E row; the environment version still has to confirm the Azure hop.</li>
@@ -112,8 +112,9 @@ public class AddfPublishIntegrationTest {
         // 1) Every one of the 10 contract tables is present in the delivery tree.
         for (String table : AddfTables.allTables()) {
             if (AddfTables.KEYBOARD_SESSIONS.equals(table)) {
-                assertFalse(harness.s3.keysUnder(BUCKET, "biaffect-3/current/tables/keyboard_sessions/").isEmpty(),
-                        "no keyboard month part in the delivery tree: " + deliveryTree());
+                // The synthetic keyboard session starts 2026-08-15, so its part must land in that month's folder.
+                assertFalse(harness.s3.keysUnder(BUCKET, CURRENT_TABLES + "keyboard_sessions/2026__08/").isEmpty(),
+                        "no 2026__08 keyboard month part in the delivery tree: " + deliveryTree());
             } else {
                 assertTrue(harness.s3.exists(BUCKET, CURRENT_TABLES + table + ".parquet"),
                         table + " missing from the delivery tree: " + deliveryTree());
@@ -131,9 +132,9 @@ public class AddfPublishIntegrationTest {
         }
         assertFalse(validKeys.isEmpty(), "participant_versions delivered empty");
 
-        int checked = 0;
         for (String table : ImmutableList.of(AddfTables.PHQ9, AddfTables.SELF_RATING, AddfTables.EVENING_LOG,
-                AddfTables.GO_NO_GO, AddfTables.TRAIL_MAKING, AddfTables.FILE_RECORDS)) {
+                AddfTables.GO_NO_GO, AddfTables.TRAIL_MAKING, AddfTables.KEYBOARD_SESSIONS, AddfTables.FILE_RECORDS)) {
+            int checked = 0;
             for (TableRow row : delivered(table)) {
                 Object version = row.get("participant_version");
                 if (version == null) {
@@ -144,8 +145,8 @@ public class AddfPublishIntegrationTest {
                         table + " row " + row.get("record_id") + " has an unresolvable FK " + key);
                 checked++;
             }
+            assertTrue(checked >= 1, "expected at least one " + table + " row to join into participant_versions");
         }
-        assertTrue(checked >= 6, "expected at least one row per activity table to join, checked " + checked);
 
         // 4) participants_current is the latest version per participant, and shares the dimension's schema.
         List<TableRow> current = delivered(AddfTables.PARTICIPANTS_CURRENT);
@@ -493,18 +494,32 @@ public class AddfPublishIntegrationTest {
                 ImmutableList.<String>of());
         harness.runVersion(HEALTH_CODE, VERSION);
 
-        // Five real de-identified archives, straight from the golden fixtures.
-        String raw = "/addf/golden/raw/";
-        harness.stageUploadFromResource("rec-phq9", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0007-PHQ-9.zip");
-        harness.stageUploadFromResource("rec-daily", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0016-daily.zip");
-        harness.stageUploadFromResource("rec-evening", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0024-Evening_Log.zip");
-        harness.stageUploadFromResource("rec-trail", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0040-Trail_Making.zip");
-        harness.stageUploadFromResource("rec-keyboard", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0084-KeyboardSession.zip");
+        // Synthetic archives, one per activity table. The payload shapes match what each builder reads (see the
+        // per-builder tests under addf/transform/activity); values are made up, so no participant data is committed.
+        stagePhq9("rec-phq9");
+        harness.stageUpload("rec-daily", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
+                SharingScope.SPONSORS_AND_PARTNERS, false,
+                member("info.json", "{\"item\":\"daily\",\"createdOn\":\"2026-08-15T16:02:10.000-04:00\"}"),
+                member("answers.json",
+                        "{\"energy\":1,\"mood\":2,\"thoughts\":3,\"impulsiveness\":4,\"attention\":5}"));
+        harness.stageUpload("rec-evening", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
+                SharingScope.SPONSORS_AND_PARTNERS, false,
+                member("info.json", "{\"item\":\"Evening_Log\",\"createdOn\":\"2026-08-15T21:15:00.000-04:00\"}"),
+                member("answers.json", "{\"mood\":1,\"fatigue\":2,\"fidgeting\":3,\"energy\":4,\"speech\":5}"));
+        harness.stageUpload("rec-trail", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
+                SharingScope.SPONSORS_AND_PARTNERS, false,
+                member("info.json", "{\"item\":\"Trail_Making\",\"createdOn\":\"2026-08-15T10:30:00.000-04:00\"}"),
+                member("trailmaking.json", "{\"numberOfErrors\":2,\"runtime\":12.5,\"pauseInterval\":1.5,"
+                        + "\"startDate\":\"2026-08-15T10:30:00.000-04:00\",\"taps\":[{\"t\":1}],\"points\":[1,2,3]}"));
+        harness.stageUpload("rec-keyboard", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
+                SharingScope.SPONSORS_AND_PARTNERS, false,
+                member("info.json",
+                        "{\"item\":\"KeyboardSession\",\"createdOn\":\"2026-08-15T13:05:10.341-04:00\"}"),
+                // Keylog epochs are 2026-08-15T17:05:10.341Z and two seconds later, so the part lands in 2026__08.
+                member("Session.json", "{\"keylogs\":[{\"value\":\"alphabet\",\"duration\":0.1,"
+                        + "\"timestamp\":1786813510.341},"
+                        + "{\"value\":\"space\",\"duration\":0.3,\"timestamp\":1786813512.341}]}"),
+                member("motion.json", "{\"items\":[{\"vectorMagnitude\":3.0},{\"vectorMagnitude\":5.0}]}"));
 
         // Go/No-Go is synthetic: its real archives are 7-8 MB of motion.json and are deliberately not committed.
         harness.stageUpload("rec-gonogo", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
@@ -581,15 +596,5 @@ public class AddfPublishIntegrationTest {
                 + "\"energy\":\"Several days\",\"appetite\":\"Several days\",\"discouragement\":\"Several days\","
                 + "\"concentration\":\"Several days\",\"speed\":\"Not at all\","
                 + "\"difficulty\":\"Not difficult at all\"}";
-    }
-
-    /** Sanity guard on the fixture itself: if the golden archives move, these tests must fail loudly, not silently. */
-    @Test
-    public void goldenArchiveFixturesArePresent() {
-        for (String name : ImmutableList.of("rec-EXAMPLE-0007-PHQ-9.zip", "rec-EXAMPLE-0016-daily.zip",
-                "rec-EXAMPLE-0024-Evening_Log.zip", "rec-EXAMPLE-0040-Trail_Making.zip",
-                "rec-EXAMPLE-0084-KeyboardSession.zip")) {
-            assertTrue(getClass().getResourceAsStream("/addf/golden/raw/" + name) != null, "missing fixture " + name);
-        }
     }
 }

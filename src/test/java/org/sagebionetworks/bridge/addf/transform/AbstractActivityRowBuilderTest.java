@@ -131,7 +131,7 @@ public class AbstractActivityRowBuilderTest {
 
     @Test
     public void codedIntReturnsNullForAnUnknownLabelRatherThanZero() {
-        // If the app ships a new answer label, the honest outcome is a null the FAIR/golden tests will surface — not
+        // If the app ships a new answer label, the honest outcome is a null that shows up as missing downstream — not
         // a 0, which reads as a real "not at all" response and silently biases every downstream score.
         assertEquals(builder.coded(node("{\"a\":\"Brand new option\"}"), "a"), null);
     }
