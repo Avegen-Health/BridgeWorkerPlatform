@@ -493,18 +493,30 @@ public class AddfPublishIntegrationTest {
                 ImmutableList.<String>of());
         harness.runVersion(HEALTH_CODE, VERSION);
 
-        // Five real de-identified archives, straight from the golden fixtures.
-        String raw = "/addf/golden/raw/";
-        harness.stageUploadFromResource("rec-phq9", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0007-PHQ-9.zip");
-        harness.stageUploadFromResource("rec-daily", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0016-daily.zip");
-        harness.stageUploadFromResource("rec-evening", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0024-Evening_Log.zip");
-        harness.stageUploadFromResource("rec-trail", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0040-Trail_Making.zip");
-        harness.stageUploadFromResource("rec-keyboard", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
-                raw + "rec-EXAMPLE-0084-KeyboardSession.zip");
+        // Synthetic archives, one per activity table. The payload shapes match what each builder reads (see the
+        // per-builder tests under addf/transform/activity); values are made up, so no participant data is committed.
+        stagePhq9("rec-phq9");
+        harness.stageUpload("rec-daily", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
+                SharingScope.SPONSORS_AND_PARTNERS, false,
+                member("info.json", "{\"item\":\"daily\",\"createdOn\":\"2026-08-15T16:02:10.000-04:00\"}"),
+                member("answers.json",
+                        "{\"energy\":1,\"mood\":2,\"thoughts\":3,\"impulsiveness\":4,\"attention\":5}"));
+        harness.stageUpload("rec-evening", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
+                SharingScope.SPONSORS_AND_PARTNERS, false,
+                member("info.json", "{\"item\":\"Evening_Log\",\"createdOn\":\"2026-08-15T21:15:00.000-04:00\"}"),
+                member("answers.json", "{\"mood\":1,\"fatigue\":2,\"fidgeting\":3,\"energy\":4,\"speech\":5}"));
+        harness.stageUpload("rec-trail", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
+                SharingScope.SPONSORS_AND_PARTNERS, false,
+                member("info.json", "{\"item\":\"Trail_Making\",\"createdOn\":\"2026-08-15T10:30:00.000-04:00\"}"),
+                member("trailmaking.json", "{\"numberOfErrors\":2,\"runtime\":12.5,\"pauseInterval\":1.5,"
+                        + "\"startDate\":\"2026-08-15T10:30:00.000-04:00\",\"taps\":[{\"t\":1}],\"points\":[1,2,3]}"));
+        harness.stageUpload("rec-keyboard", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
+                SharingScope.SPONSORS_AND_PARTNERS, false,
+                member("info.json",
+                        "{\"item\":\"KeyboardSession\",\"createdOn\":\"2026-08-15T13:05:10.341-04:00\"}"),
+                member("Session.json", "{\"keylogs\":[{\"value\":\"alphabet\",\"duration\":0.1,\"timestamp\":100.0},"
+                        + "{\"value\":\"space\",\"duration\":0.3,\"timestamp\":102.0}]}"),
+                member("motion.json", "{\"items\":[{\"vectorMagnitude\":3.0},{\"vectorMagnitude\":5.0}]}"));
 
         // Go/No-Go is synthetic: its real archives are 7-8 MB of motion.json and are deliberately not committed.
         harness.stageUpload("rec-gonogo", HEALTH_CODE, VERSION, CREATED_ON, CLIENT_INFO,
@@ -581,15 +593,5 @@ public class AddfPublishIntegrationTest {
                 + "\"energy\":\"Several days\",\"appetite\":\"Several days\",\"discouragement\":\"Several days\","
                 + "\"concentration\":\"Several days\",\"speed\":\"Not at all\","
                 + "\"difficulty\":\"Not difficult at all\"}";
-    }
-
-    /** Sanity guard on the fixture itself: if the golden archives move, these tests must fail loudly, not silently. */
-    @Test
-    public void goldenArchiveFixturesArePresent() {
-        for (String name : ImmutableList.of("rec-EXAMPLE-0007-PHQ-9.zip", "rec-EXAMPLE-0016-daily.zip",
-                "rec-EXAMPLE-0024-Evening_Log.zip", "rec-EXAMPLE-0040-Trail_Making.zip",
-                "rec-EXAMPLE-0084-KeyboardSession.zip")) {
-            assertTrue(getClass().getResourceAsStream("/addf/golden/raw/" + name) != null, "missing fixture " + name);
-        }
     }
 }

@@ -222,7 +222,7 @@ public class SummaryComputer {
      * {@code mean_reaction_time} = {@code 0.30514}, {@code accel_mag_max} = {@code 1.05706}), on-screen distances at 4
      * ({@code mean_dist_from_center} = {@code 10.8053}) — consistent across every delivered row. Values passed
      * straight through from the payload ({@code duration_sec}, {@code runtime_sec}, the JSON columns) keep full
-     * precision; only what we compute here is rounded. Pinned by {@code GoldenFlattenerTest}.
+     * precision; only what we compute here is rounded. Pinned by {@code SummaryComputerEdgeCasesTest}.
      */
     static final int TIME_SCALE = 5;
 

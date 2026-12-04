@@ -12,18 +12,23 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -40,46 +45,39 @@ import org.sagebionetworks.bridge.addf.transform.activity.TrailMakingBuilder;
 import org.sagebionetworks.bridge.rest.model.HealthDataRecordEx3;
 
 /**
- * ADDF §7 — the <b>golden-file test</b>. Runs the real flatteners over real de-identified upload archives and compares
- * each produced row against the corresponding row of the delivered Parquet tables.
+ * ADDF §7 — the <b>golden-file test</b>, on synthetic data. Each case is a hand-built upload archive (zipped exactly as
+ * an upload arrives) and a hand-computed expected row. The archive is unzipped, routed by {@link RecordFlattener},
+ * flattened, written through {@link ParquetRowWriter} and read back through {@link ParquetTableReader}; the delivered
+ * row must match the expected one column for column.
  *
- * <p><b>Logical, never byte.</b> The golden files were written by the reference pyarrow pipeline; our writer (§3.9,
- * parquet-avro) differs in compression, dictionary encoding, logical-type physical representation and footer metadata.
- * A byte or hash comparison fails regardless of correctness, so the goldens are read back through
- * {@link ParquetTableReader} and compared as column names + values.</p>
+ * <p>No real or de-identified participant data is used: every payload below is invented, and every expected value is
+ * worked out by hand from it (not produced by the code under test), so a change in parsing, scoring, summarising, time
+ * handling or Parquet encoding shows up as a mismatch.</p>
+ *
+ * <p><b>Logical, never byte.</b> Values are compared through {@link ParquetTableReader} by column type: integers as
+ * longs, decimals within {@link #EPSILON}, JSON columns as parsed trees.</p>
  *
  * <p><b>What is and isn't asserted.</b> Every column is checked except the ones sourced from the Bridge record rather
- * than from the archive ({@link #RECORD_SOURCED_COLUMNS}) — the de-identified fixtures carry no {@code clientInfo},
- * upload timestamp or consent verdict, so those are supplied as fixed inputs and there is nothing to compare. What is
- * left is exactly the flattener/summariser output: capture timestamps, the recovered {@code time_zone} offset, coded
- * survey answers, computed summaries, and the verbatim JSON columns.</p>
- *
- * <p><b>Known gap: {@code go_no_go}.</b> Its archives are 7-8 MB each because they carry the raw {@code motion.json}
- * accelerometer stream, and committing four of them would add ~28 MB to the repo for one builder. {@code GoNoGoBuilder}
- * is covered by {@code GoNoGoBuilderTest} against synthetic fixtures instead; its {@code motion_sample_count} /
- * {@code mean_reaction_time} derivations are therefore <b>not</b> golden-verified. {@code demographics} is also absent
- * here — its two partials are merged at publish, so it is covered by {@code SnapshotDeltaBuilderTest}.</p>
+ * than from the archive ({@link #RECORD_SOURCED_COLUMNS}); those are covered by the per-builder and
+ * {@code FileRecordBuilder} tests. {@code go_no_go} is covered by {@code GoNoGoBuilderTest}; {@code demographics} is
+ * merged at publish and covered by {@code SnapshotDeltaBuilderTest}.</p>
  */
 public class GoldenFlattenerTest {
-    private static final String RAW_PREFIX = "/addf/golden/raw/";
-    private static final String TABLES_PREFIX = "/addf/golden/tables/";
-
-    /**
-     * Columns that come from the {@code HealthDataRecordEx3} / consent gate, not from the archive. The fixtures are
-     * de-identified exports and carry none of that, so these are supplied as inputs and excluded from the comparison.
-     */
-    private static final java.util.Set<String> RECORD_SOURCED_COLUMNS = ImmutableSet.of(
+    /** Columns that come from the {@code HealthDataRecordEx3} / consent gate, not from the archive. */
+    private static final Set<String> RECORD_SOURCED_COLUMNS = ImmutableSet.of(
             "record_id", "health_code", "participant_version", "app_version", "platform", "device_name",
             "uploaded_on", "is_test");
 
     /** Decimal columns are compared with a tolerance; everything else must be exactly equal. */
     private static final double EPSILON = 1e-6;
 
+    private static final String HEALTH_CODE = "synthetic-health-code";
     private static final Integer PARTICIPANT_VERSION = 2;
-    private static final String UPLOADED_ON = "2026-08-15T20:00:48.713Z";
+    private static final String UPLOADED_ON = "2026-03-06T12:00:00.000Z";
     private static final String CLIENT_INFO = "biaffect-3/68 (iPhone 11 Pro; iOS/26.5.2)";
 
     private RecordFlattener flattener;
+    private ParquetRowWriter parquetRowWriter;
     private ParquetTableReader parquetTableReader;
     private File tempDir;
 
@@ -95,6 +93,7 @@ public class GoldenFlattenerTest {
                 keyboard));
         flattener.setDemographicsBuilder(new DemographicsBuilder());
 
+        parquetRowWriter = new ParquetRowWriter();
         parquetTableReader = new ParquetTableReader();
         tempDir = Files.createTempDirectory("addf-golden").toFile();
     }
@@ -104,41 +103,136 @@ public class GoldenFlattenerTest {
         deleteRecursively(tempDir);
     }
 
-    /** One row per shipped fixture: the archive file name, its record id, and the table it flattens into. */
+    // -----------------------------------------------------------------------------------------------------------
+    // Synthetic fixtures: archive members in, expected archive-sourced columns out
+    // -----------------------------------------------------------------------------------------------------------
+
     @DataProvider(name = "fixtures")
     public Object[][] fixtures() {
         return new Object[][] {
-                { "rec-EXAMPLE-0007-PHQ-9.zip", "rec-EXAMPLE-0007", AddfTables.PHQ9 },
-                { "rec-EXAMPLE-0016-daily.zip", "rec-EXAMPLE-0016", AddfTables.SELF_RATING },
-                { "rec-EXAMPLE-0024-Evening_Log.zip", "rec-EXAMPLE-0024", AddfTables.EVENING_LOG },
-                { "rec-EXAMPLE-0040-Trail_Making.zip", "rec-EXAMPLE-0040", AddfTables.TRAIL_MAKING },
-                { "rec-EXAMPLE-0084-KeyboardSession.zip", "rec-EXAMPLE-0084", AddfTables.KEYBOARD_SESSIONS },
+                // PHQ-9: frequency labels map 0-3, difficulty has its own 0-3 scale and is not summed.
+                // total_score = 1 + 2 + 3 + 0 + 1 + 0 + 1 + 0 = 8.
+                { "rec-SYN-phq9", AddfTables.PHQ9,
+                        ImmutableMap.of(
+                                "info.json", "{\"item\":\"PHQ-9\",\"createdOn\":\"2026-03-02T09:15:00.000-05:00\"}",
+                                "answers.json", "{\"anhedonia\":\"Several days\","
+                                        + "\"depression\":\"More than half the days\","
+                                        + "\"sleep\":\"Nearly every day\",\"energy\":\"Not at all\","
+                                        + "\"appetite\":\"Several days\",\"discouragement\":\"Not at all\","
+                                        + "\"concentration\":\"Several days\",\"speed\":\"Not at all\","
+                                        + "\"difficulty\":\"Somewhat difficult\"}"),
+                        expected(
+                                "created_on", "2026-03-02T14:15:00.000Z",
+                                "time_zone", "-05:00",
+                                "anhedonia", 1L, "depression", 2L, "sleep", 3L, "energy", 0L, "appetite", 1L,
+                                "discouragement", 0L, "concentration", 1L, "speed", 0L, "difficulty", 1L,
+                                "total_score", 8L) },
+
+                // The "daily" assessment flattens into self_rating; ratings pass straight through.
+                { "rec-SYN-daily", AddfTables.SELF_RATING,
+                        ImmutableMap.of(
+                                "info.json", "{\"item\":\"daily\",\"createdOn\":\"2026-03-02T20:45:30.250+01:00\"}",
+                                "answers.json",
+                                "{\"energy\":3,\"mood\":4,\"thoughts\":2,\"impulsiveness\":1,\"attention\":5}"),
+                        expected(
+                                "created_on", "2026-03-02T19:45:30.250Z",
+                                "time_zone", "+01:00",
+                                "energy", 3L, "mood", 4L, "thoughts", 2L, "impulsiveness", 1L, "attention", 5L) },
+
+                // Evening log, with a half-hour offset to pin offset recovery.
+                { "rec-SYN-evening", AddfTables.EVENING_LOG,
+                        ImmutableMap.of(
+                                "info.json",
+                                "{\"item\":\"Evening_Log\",\"createdOn\":\"2026-03-03T21:00:00.000+05:30\"}",
+                                "answers.json", "{\"mood\":2,\"fatigue\":3,\"fidgeting\":1,\"energy\":4,"
+                                        + "\"speech\":2,\"irritability\":5}"),
+                        expected(
+                                "created_on", "2026-03-03T15:30:00.000Z",
+                                "time_zone", "+05:30",
+                                "mood", 2L, "fatigue", 3L, "fidgeting", 1L, "energy", 4L, "speech", 2L,
+                                "irritability", 5L) },
+
+                // Trail making: created_on/time_zone come from trailmaking.json startDate; taps/points verbatim.
+                { "rec-SYN-trail", AddfTables.TRAIL_MAKING,
+                        ImmutableMap.of(
+                                "info.json", "{\"item\":\"Trail_Making\"}",
+                                "trailmaking.json", "{\"numberOfErrors\":3,\"runtime\":18.25,\"pauseInterval\":0.75,"
+                                        + "\"startDate\":\"2026-03-04T08:00:00.000-07:00\","
+                                        + "\"taps\":[{\"index\":0,\"timestamp\":1.5,\"incorrect\":false},"
+                                        + "{\"index\":1,\"timestamp\":2.75,\"incorrect\":true}],"
+                                        + "\"points\":[{\"x\":10,\"y\":20},{\"x\":30,\"y\":40}]}"),
+                        expected(
+                                "created_on", "2026-03-04T15:00:00.000Z",
+                                "time_zone", "-07:00",
+                                "number_of_errors", 3L,
+                                "runtime_sec", 18.25,
+                                "pause_interval_sec", 0.75,
+                                "taps", "[{\"index\":0,\"timestamp\":1.5,\"incorrect\":false},"
+                                        + "{\"index\":1,\"timestamp\":2.75,\"incorrect\":true}]",
+                                "points", "[{\"x\":10,\"y\":20},{\"x\":30,\"y\":40}]") },
+
+                // Keyboard session: session-level timestamp/duration win over keylog-derived values; time_zone comes
+                // from info.json. Holds 0.1, 0.2, 0.3, 0.6, 0.15 -> mean 0.27, median 0.2. Distances 2, 4 -> mean 3.
+                // Motion magnitudes 1, 2, 6 -> count 3, mean 3, max 6. 1772701200.25 = 2026-03-05T09:00:00.250Z.
+                { "rec-SYN-keyboard", AddfTables.KEYBOARD_SESSIONS,
+                        ImmutableMap.of(
+                                "info.json",
+                                "{\"item\":\"KeyboardSession\",\"createdOn\":\"2026-03-05T18:00:00.000+09:00\"}",
+                                "Session.json", "{\"timestamp\":1772701200.25,\"duration\":4.5,\"keylogs\":"
+                                        + KEYLOGS + "}",
+                                "motion.json", "{\"items\":[{\"vectorMagnitude\":1.0},{\"vectorMagnitude\":2.0},"
+                                        + "{\"vectorMagnitude\":6.0}]}"),
+                        expected(
+                                "session_start", "2026-03-05T09:00:00.250Z",
+                                "time_zone", "+09:00",
+                                "duration_sec", 4.5,
+                                "total_keys", 5L, "n_alphabet", 2L, "n_numeral", 1L, "n_punctuation", 0L,
+                                "n_symbol", 0L, "n_emoji", 0L, "n_backspace", 1L, "n_space", 1L,
+                                "n_suggestion", 0L, "n_autocorrection", 0L, "n_other", 0L,
+                                "mean_hold_duration", 0.27,
+                                "median_hold_duration", 0.2,
+                                "mean_dist_from_center", 3.0,
+                                "motion_sample_count", 3L,
+                                "accel_mag_mean", 3.0,
+                                "accel_mag_max", 6.0,
+                                "keylogs", KEYLOGS) },
         };
     }
 
-    @Test(dataProvider = "fixtures")
-    public void flattenedRowMatchesTheDeliveredGolden(String archiveName, String recordId, String table)
-            throws Exception {
-        TableRow golden = goldenRow(table, recordId);
-        assertNotNull(golden, "no golden row for " + recordId + " in " + table);
+    /** The synthetic keylogs array, delivered verbatim in the {@code keylogs} column. */
+    private static final String KEYLOGS = "["
+            + "{\"value\":\"alphabet\",\"duration\":0.1,\"timestamp\":1772701200.25,\"distanceFromCenter\":2.0},"
+            + "{\"value\":\"alphabet\",\"duration\":0.2,\"timestamp\":1772701201.0,\"distanceFromCenter\":4.0},"
+            + "{\"value\":\"backspace\",\"duration\":0.3,\"timestamp\":1772701202.0},"
+            + "{\"value\":\"space\",\"duration\":0.6,\"timestamp\":1772701203.0},"
+            + "{\"value\":\"numeral\",\"duration\":0.15,\"timestamp\":1772701204.0}]";
 
-        DecryptedArchive archive = openArchive(archiveName, recordId, (String) golden.get("health_code"));
+    @Test(dataProvider = "fixtures")
+    public void flattenedRowMatchesTheGolden(String recordId, String table, Map<String, String> members,
+            Map<String, Object> expected) throws Exception {
+        DecryptedArchive archive = openArchive(recordId, members);
         String item = flattener.resolveItem(archive);
-        assertNotNull(item, "could not resolve the assessment item for " + archiveName);
+        assertNotNull(item, "could not resolve the assessment item for " + recordId);
 
         FlattenContext ctx = new FlattenContext(archive, ClientInfo.parse(CLIENT_INFO), PARTICIPANT_VERSION, false,
                 UPLOADED_ON);
-        TableRow actual = flattener.flattenContent(ctx, item);
-        assertNotNull(actual, "no content row built for " + archiveName + " (item=" + item + ")");
-        assertEquals(actual.getTable(), table);
+        TableRow built = flattener.flattenContent(ctx, item);
+        assertNotNull(built, "no content row built for " + recordId + " (item=" + item + ")");
+        assertEquals(built.getTable(), table);
 
         // Logical schema: the row carries exactly the contract's columns, no more and no fewer. Compared as a set —
-        // builders populate the shared columns first and their own after, while ParquetRowWriter emits in AddfTables
-        // order, so a TableRow's insertion order is not the delivered column order. (That ordering is asserted
-        // end-to-end by the manifest gate, against the written file's own footer.)
-        assertEquals(new java.util.TreeSet<>(actual.getValues().keySet()),
-                new java.util.TreeSet<>(AddfTables.columnNames(table)),
+        // a TableRow's insertion order is not the delivered column order (ParquetRowWriter emits in AddfTables order).
+        assertEquals(new TreeSet<>(built.getValues().keySet()), new TreeSet<>(AddfTables.columnNames(table)),
                 table + " row must carry exactly the contract's columns");
+
+        // Round-trip through the real writer and reader, so the comparison is against what would be delivered.
+        File parquet = new File(tempDir, recordId + ".parquet");
+        parquetRowWriter.write(built, parquet);
+        assertEquals(parquetTableReader.readColumnNames(parquet), AddfTables.columnNames(table),
+                table + " delivered schema");
+        List<TableRow> delivered = parquetTableReader.read(table, parquet);
+        assertEquals(delivered.size(), 1);
+        TableRow actual = delivered.get(0);
 
         List<String> mismatches = new ArrayList<>();
         for (Column column : AddfTables.columnsFor(table)) {
@@ -146,65 +240,40 @@ public class GoldenFlattenerTest {
             if (RECORD_SOURCED_COLUMNS.contains(name)) {
                 continue;
             }
-            if (!valuesMatch(column, golden.get(name), actual.get(name))) {
-                mismatches.add(name + ": golden=" + render(golden.get(name)) + " actual=" + render(actual.get(name)));
+            assertTrue(expected.containsKey(name), "fixture for " + recordId + " has no expectation for " + name);
+            if (!valuesMatch(column, expected.get(name), actual.get(name))) {
+                mismatches.add(name + ": expected=" + expected.get(name) + " actual=" + actual.get(name));
             }
         }
-        assertTrue(mismatches.isEmpty(), table + " (" + recordId + ") differs from the delivered golden: " + mismatches);
-    }
-
-    @Test
-    public void everyGoldenTableReadsBackWithTheContractedSchema() throws Exception {
-        // The goldens themselves are the FAIR contract made concrete. Reading each one back confirms the tables we are
-        // asked to reproduce really do carry the columns AddfTables declares — if this fails, the fixtures are stale.
-        // go_no_go, demographics, participant_versions, participants_current and file_records are schema-only goldens
-        // (zero rows): no test compares their rows, so only the footer schema is kept.
-        for (String table : ImmutableList.of(AddfTables.PHQ9, AddfTables.SELF_RATING, AddfTables.EVENING_LOG,
-                AddfTables.GO_NO_GO, AddfTables.TRAIL_MAKING, AddfTables.DEMOGRAPHICS,
-                AddfTables.PARTICIPANT_VERSIONS, AddfTables.PARTICIPANTS_CURRENT, AddfTables.FILE_RECORDS)) {
-            File file = resourceToFile(TABLES_PREFIX + table + ".parquet", table + ".parquet");
-            assertEquals(withoutWithheld(parquetTableReader.readColumnNames(file)), AddfTables.columnNames(table),
-                    "golden " + table + ".parquet schema");
-        }
-        File keyboard = resourceToFile(TABLES_PREFIX + "keyboard_sessions/2026__08/part-0001.parquet",
-                "keyboard-part.parquet");
-        assertEquals(parquetTableReader.readColumnNames(keyboard),
-                AddfTables.columnNames(AddfTables.KEYBOARD_SESSIONS), "golden keyboard part schema");
-    }
-
-    /**
-     * A golden's columns minus the ones we withhold. The goldens are Sage's real delivery and still declare
-     * {@code external_id} / {@code study_memberships} — empty in every golden row, which is the other half of the
-     * argument for dropping them. Our contract deliberately does not declare them (see
-     * {@link AddfTables#PII_WITHHELD_PARTICIPANT_FIELDS}); subtracting keeps the rest of the comparison exact, so a
-     * genuinely stale fixture still fails.
-     */
-    private static List<String> withoutWithheld(List<String> columns) {
-        List<String> kept = new ArrayList<>(columns);
-        kept.removeAll(AddfTables.PII_WITHHELD_PARTICIPANT_FIELDS);
-        return kept;
+        assertTrue(mismatches.isEmpty(), table + " (" + recordId + ") differs from the golden: " + mismatches);
     }
 
     // -----------------------------------------------------------------------------------------------------------
     // Fixture plumbing
     // -----------------------------------------------------------------------------------------------------------
 
-    private TableRow goldenRow(String table, String recordId) throws IOException {
-        String resource = AddfTables.KEYBOARD_SESSIONS.equals(table)
-                ? TABLES_PREFIX + "keyboard_sessions/2026__08/part-0001.parquet"
-                : TABLES_PREFIX + table + ".parquet";
-        File file = resourceToFile(resource, table + "-golden.parquet");
-        for (TableRow row : parquetTableReader.read(table, file)) {
-            if (recordId.equals(row.get("record_id"))) {
-                return row;
-            }
+    private static Map<String, Object> expected(Object... keyValues) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int i = 0; i < keyValues.length; i += 2) {
+            map.put((String) keyValues[i], keyValues[i + 1]);
         }
-        return null;
+        return map;
     }
 
-    /** Unzip a fixture archive and wrap it as a {@link DecryptedArchive}, exactly as UploadFetcher would. */
-    private DecryptedArchive openArchive(String archiveName, String recordId, String healthCode) throws IOException {
-        File archiveFile = resourceToFile(RAW_PREFIX + archiveName, archiveName);
+    /**
+     * Zip the members into an upload archive, then unzip it and wrap it as a {@link DecryptedArchive}, exactly as
+     * UploadFetcher would.
+     */
+    private DecryptedArchive openArchive(String recordId, Map<String, String> members) throws IOException {
+        File archiveFile = new File(tempDir, recordId + ".zip");
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(archiveFile))) {
+            for (Map.Entry<String, String> member : members.entrySet()) {
+                zip.putNextEntry(new ZipEntry(member.getKey()));
+                zip.write(member.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+
         File unzipDir = new File(tempDir, recordId);
         if (!unzipDir.mkdirs() && !unzipDir.isDirectory()) {
             fail("could not create " + unzipDir);
@@ -235,24 +304,9 @@ public class GoldenFlattenerTest {
 
         HealthDataRecordEx3 record = mock(HealthDataRecordEx3.class);
         when(record.getId()).thenReturn(recordId);
-        when(record.getHealthCode()).thenReturn(healthCode);
+        when(record.getHealthCode()).thenReturn(HEALTH_CODE);
         when(record.getMetadata()).thenReturn(new HashMap<String, String>());
         return new DecryptedArchive(record, null, archiveFile, unzippedFiles, jsonFiles);
-    }
-
-    private File resourceToFile(String resource, String fileName) throws IOException {
-        File out = new File(tempDir, fileName);
-        if (out.exists()) {
-            return out;
-        }
-        if (out.getParentFile() != null) {
-            out.getParentFile().mkdirs();
-        }
-        try (InputStream in = getClass().getResourceAsStream(resource)) {
-            assertNotNull(in, "missing golden fixture: " + resource);
-            copy(in, out);
-        }
-        return out;
     }
 
     // -----------------------------------------------------------------------------------------------------------
@@ -260,45 +314,38 @@ public class GoldenFlattenerTest {
     // -----------------------------------------------------------------------------------------------------------
 
     /**
-     * Golden values come back from Parquet already normalised by {@link ParquetTableReader} (INTEGER → Long, DECIMAL →
-     * Double, TEXT → String); the builders produce boxed Java types that can be narrower (Integer for an INTEGER
-     * column). Compare by the column's declared type rather than by {@code equals}, which would call every
-     * {@code Integer}/{@code Long} pair unequal.
+     * Values come back from Parquet normalised by {@link ParquetTableReader} (INTEGER → Long, DECIMAL → Double, TEXT →
+     * String). Compare by the column's declared type rather than by {@code equals}.
      */
-    private static boolean valuesMatch(Column column, Object golden, Object actual) {
-        if (golden == null || actual == null) {
-            return golden == null && actual == null;
+    private static boolean valuesMatch(Column column, Object expected, Object actual) {
+        if (expected == null || actual == null) {
+            return expected == null && actual == null;
         }
         switch (column.getType()) {
             case INTEGER:
-                return ((Number) golden).longValue() == ((Number) actual).longValue();
+                return ((Number) expected).longValue() == ((Number) actual).longValue();
             case DECIMAL:
-                return Math.abs(((Number) golden).doubleValue() - ((Number) actual).doubleValue()) <= EPSILON;
+                return Math.abs(((Number) expected).doubleValue() - ((Number) actual).doubleValue()) <= EPSILON;
             case BOOLEAN:
-                return golden.equals(actual);
+                return expected.equals(actual);
             case TEXT:
             case DATETIME:
             default:
-                return textMatches(golden.toString(), actual.toString());
+                return textMatches(expected.toString(), actual.toString());
         }
     }
 
-    /**
-     * The JSON columns ({@code keylogs}, {@code taps}, {@code points}, {@code results}) hold the payload verbatim, but
-     * "verbatim" is about content, not bytes: the reference pipeline serialises with Python's {@code ", "}/{@code ": "}
-     * separators and Jackson writes compact. Compare those as parsed trees so the test fails on a changed value and
-     * not on a space. Everything else is compared literally.
-     */
-    private static boolean textMatches(String golden, String actual) {
-        if (golden.equals(actual)) {
+    /** JSON columns hold the payload verbatim by content, not bytes: compare those as parsed trees. */
+    private static boolean textMatches(String expected, String actual) {
+        if (expected.equals(actual)) {
             return true;
         }
-        if (!looksLikeJson(golden) || !looksLikeJson(actual)) {
+        if (!looksLikeJson(expected) || !looksLikeJson(actual)) {
             return false;
         }
         try {
             ObjectMapper objectMapper = new ObjectMapper();
-            return objectMapper.readTree(golden).equals(objectMapper.readTree(actual));
+            return objectMapper.readTree(expected).equals(objectMapper.readTree(actual));
         } catch (IOException ex) {
             return false;
         }
@@ -307,15 +354,6 @@ public class GoldenFlattenerTest {
     private static boolean looksLikeJson(String value) {
         String trimmed = value.trim();
         return trimmed.startsWith("[") || trimmed.startsWith("{");
-    }
-
-    private static String render(Object value) {
-        if (value == null) {
-            return "null";
-        }
-        String text = value.toString();
-        // The JSON columns (keylogs/taps/points/results) run to tens of KB; a failure message doesn't need all of it.
-        return text.length() > 160 ? text.substring(0, 160) + "…(" + text.length() + " chars)" : text;
     }
 
     private static void copy(InputStream in, File dest) throws IOException {
