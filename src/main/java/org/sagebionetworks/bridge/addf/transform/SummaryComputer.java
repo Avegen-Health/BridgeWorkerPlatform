@@ -20,7 +20,9 @@ import org.sagebionetworks.bridge.json.DefaultObjectMapper;
  * ({@code motion.json}) summaries, and the Go/No-Go trial summaries.
  *
  * <p>Key-name assumptions were taken from the sample archives + golden previews and are flagged VERIFY where the
- * inner JSON layout was not directly observed (e.g. {@code motion.json}); the Phase 7 golden tests pin them.</p>
+ * inner JSON layout was not directly observed (e.g. {@code motion.json}). {@code GoldenFlattenerTest} pins the current
+ * behaviour on synthetic payloads built from these same assumptions, so the VERIFY flags remain open until checked
+ * against a real upload.</p>
  */
 @Component
 public class SummaryComputer {

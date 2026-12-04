@@ -21,9 +21,9 @@ import org.springframework.stereotype.Component;
  * {@code <table>.parquet}. Column types follow {@link AddfTables} (INTEGER&rarr;long, DECIMAL&rarr;double,
  * BOOLEAN&rarr;boolean, TEXT/DATETIME&rarr;string, all nullable).
  *
- * <p>Physical encoding is deliberately unconstrained: the Phase 7 golden test compares <b>logical schema + values</b>
- * read back through a Parquet reader, never raw bytes, because this writer's encoding will not match the
- * pyarrow-generated golden files.</p>
+ * <p>Physical encoding is deliberately unconstrained: {@code GoldenFlattenerTest} compares <b>logical schema +
+ * values</b> read back through a Parquet reader, never raw bytes, so the contract is the logical schema rather than
+ * any particular encoder's output.</p>
  */
 @Component
 public class ParquetRowWriter {

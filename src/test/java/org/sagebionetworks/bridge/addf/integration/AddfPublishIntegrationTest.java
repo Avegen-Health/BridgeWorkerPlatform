@@ -41,8 +41,8 @@ import org.sagebionetworks.bridge.rest.model.SharingScope;
  * tests. Two things the plan asks for live here:
  *
  * <ul>
- *   <li><b>All 10 tables land, and the joins resolve.</b> A full snapshot is accumulated from the real de-identified
- *       archives, published, and then read back <em>out of the delivery tree</em> — every table present, every
+ *   <li><b>All 10 tables land, and the joins resolve.</b> A full snapshot is accumulated from synthetic upload
+ *       archives (one per table; no participant data), published, and then read back <em>out of the delivery tree</em> — every table present, every
  *       activity row's {@code (health_code, participant_version)} resolving into {@code participant_versions}, and
  *       {@code file_records} linking every row to an archive that actually exists under {@code raw/}. This is the
  *       in-process form of the dev/uat E2E row; the environment version still has to confirm the Azure hop.</li>
@@ -112,8 +112,9 @@ public class AddfPublishIntegrationTest {
         // 1) Every one of the 10 contract tables is present in the delivery tree.
         for (String table : AddfTables.allTables()) {
             if (AddfTables.KEYBOARD_SESSIONS.equals(table)) {
-                assertFalse(harness.s3.keysUnder(BUCKET, "biaffect-3/current/tables/keyboard_sessions/").isEmpty(),
-                        "no keyboard month part in the delivery tree: " + deliveryTree());
+                // The synthetic keyboard session starts 2026-08-15, so its part must land in that month's folder.
+                assertFalse(harness.s3.keysUnder(BUCKET, CURRENT_TABLES + "keyboard_sessions/2026__08/").isEmpty(),
+                        "no 2026__08 keyboard month part in the delivery tree: " + deliveryTree());
             } else {
                 assertTrue(harness.s3.exists(BUCKET, CURRENT_TABLES + table + ".parquet"),
                         table + " missing from the delivery tree: " + deliveryTree());
@@ -131,9 +132,9 @@ public class AddfPublishIntegrationTest {
         }
         assertFalse(validKeys.isEmpty(), "participant_versions delivered empty");
 
-        int checked = 0;
         for (String table : ImmutableList.of(AddfTables.PHQ9, AddfTables.SELF_RATING, AddfTables.EVENING_LOG,
-                AddfTables.GO_NO_GO, AddfTables.TRAIL_MAKING, AddfTables.FILE_RECORDS)) {
+                AddfTables.GO_NO_GO, AddfTables.TRAIL_MAKING, AddfTables.KEYBOARD_SESSIONS, AddfTables.FILE_RECORDS)) {
+            int checked = 0;
             for (TableRow row : delivered(table)) {
                 Object version = row.get("participant_version");
                 if (version == null) {
@@ -144,8 +145,8 @@ public class AddfPublishIntegrationTest {
                         table + " row " + row.get("record_id") + " has an unresolvable FK " + key);
                 checked++;
             }
+            assertTrue(checked >= 1, "expected at least one " + table + " row to join into participant_versions");
         }
-        assertTrue(checked >= 6, "expected at least one row per activity table to join, checked " + checked);
 
         // 4) participants_current is the latest version per participant, and shares the dimension's schema.
         List<TableRow> current = delivered(AddfTables.PARTICIPANTS_CURRENT);
@@ -514,8 +515,10 @@ public class AddfPublishIntegrationTest {
                 SharingScope.SPONSORS_AND_PARTNERS, false,
                 member("info.json",
                         "{\"item\":\"KeyboardSession\",\"createdOn\":\"2026-08-15T13:05:10.341-04:00\"}"),
-                member("Session.json", "{\"keylogs\":[{\"value\":\"alphabet\",\"duration\":0.1,\"timestamp\":100.0},"
-                        + "{\"value\":\"space\",\"duration\":0.3,\"timestamp\":102.0}]}"),
+                // Keylog epochs are 2026-08-15T17:05:10.341Z and two seconds later, so the part lands in 2026__08.
+                member("Session.json", "{\"keylogs\":[{\"value\":\"alphabet\",\"duration\":0.1,"
+                        + "\"timestamp\":1786813510.341},"
+                        + "{\"value\":\"space\",\"duration\":0.3,\"timestamp\":1786813512.341}]}"),
                 member("motion.json", "{\"items\":[{\"vectorMagnitude\":3.0},{\"vectorMagnitude\":5.0}]}"));
 
         // Go/No-Go is synthetic: its real archives are 7-8 MB of motion.json and are deliberately not committed.
